@@ -30,7 +30,6 @@ export default function PlayerProfile() {
           : <div style={{ width: 96, height: 96, borderRadius: '50%', background: 'var(--green)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 40, fontWeight: 700, margin: '0 auto 12px' }}>{user.name?.[0]}</div>
         }
         <h1 style={{ fontSize: 36, color: 'var(--text)' }}>{user.name.toUpperCase()}</h1>
-        {user.dob && <p style={{ color: 'var(--text3)', fontSize: 13 }}>Born: {new Date(user.dob).toLocaleDateString('en-IN')}</p>}
       </div>
 
       {/* Summary row */}

@@ -74,7 +74,7 @@ export default function Register() {
           </div>
           <div className="form-group">
             <label className="label">Password *</label>
-            <input type="password" placeholder="Create a password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} required minLength={6} />
+            <input type="password" placeholder="Create a password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} required minLength={8} />
           </div>
           <button className="btn btn-primary" style={{ width: '100%', marginTop: 8 }} disabled={loading}>
             {loading ? 'Creating account...' : 'CREATE ACCOUNT →'}

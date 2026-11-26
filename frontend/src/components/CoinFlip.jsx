@@ -1,22 +1,28 @@
 import { useState } from 'react'
 
-export default function CoinFlip({ onResult }) {
+export default function CoinFlip({ onFlip, onResult }) {
   const [flipping, setFlipping] = useState(false)
   const [result, setResult] = useState(null)
   const [called, setCalled] = useState(null)
 
-  const flip = (call) => {
+  const flip = async (call) => {
     if (flipping) return
     setCalled(call)
     setFlipping(true)
     setResult(null)
 
-    setTimeout(() => {
-      const outcome = Math.random() < 0.5 ? 'heads' : 'tails'
+    try {
+      const [outcome] = await Promise.all([
+        onFlip(call),
+        new Promise(resolve => setTimeout(resolve, 1800)),
+      ])
       setResult(outcome)
+      onResult({ won: call === outcome })
+    } catch {
+      setCalled(null)
+    } finally {
       setFlipping(false)
-      onResult({ call, outcome, won: call === outcome })
-    }, 1800)
+    }
   }
 
   return (

@@ -1,3 +1,5 @@
+const { getOpeners, playerReference } = require('./openers');
+const { ownsResource } = require('../middleware/authMiddleware');
 const Match = require('../models/Match');
 const Innings = require('../models/Innings');
 const Ball = require('../models/Ball');
@@ -24,16 +26,73 @@ const recordBall = async (req, res) => {
       runs,        // runs off bat
       isWicket, wicketType, dismissedPlayerPhone, fielderPhone,
       newBatsmanPhone, // if wicket, who comes in
-      newBowlerPhone,  // if over complete, who bowls next
+      newBowlerPhone, expectedVersion,
       rotatestrike,    // explicit strike rotation override
+      _skipBall,       // selecting the next bowler must not create a delivery
     } = req.body;
 
     const match = await Match.findById(matchId);
-    const innings = await Innings.findById(inningsId);
-    if (!match || !innings) return res.status(404).json({ message: 'Not found' });
+    if (!match || !ownsResource(req.user, match.host))
+      return res.status(match ? 403 : 404).json({ message: 'Match unavailable' });
+    if (typeof inningsId !== 'string' || !/^[a-f0-9]{24}$/i.test(inningsId))
+      return res.status(400).json({ message: 'Invalid innings ID' });
+    const innings = await Innings.findOne({ _id: inningsId, match: match._id });
+    if (!innings) return res.status(404).json({ message: 'Innings not found' });
+    if (match.status !== 'live' || innings.isCompleted || innings.inningsNumber !== match.currentInnings)
+      return res.status(409).json({ message: 'This innings is not active' });
+    if (expectedVersion !== undefined && expectedVersion !== (innings.__v || 0))
+      return res.status(409).json({ message: 'The score changed. Refresh and retry.' });
+
+    const lastBall = await Ball.findOne({ innings: innings._id }).sort({ _id: -1 }).select('bowlerPhone overNumber');
+    const betweenOvers = innings.totalBalls > 0 && innings.totalBalls % 6 === 0 &&
+      lastBall?.overNumber < innings.totalOvers && lastBall.bowlerPhone === innings.currentBowler;
+
+    if (_skipBall) {
+      if (!newBowlerPhone || !betweenOvers)
+        return res.status(400).json({ message: 'A new bowler can only be selected between overs' });
+      if (newBowlerPhone === innings.currentBowler)
+        return res.status(400).json({ message: 'Choose a different bowler for the new over' });
+
+      const bowlingTeam = await Team.findById(innings.bowlingTeam);
+      const player = bowlingTeam?.players.find((entry) => entry.phone === newBowlerPhone);
+      if (!player) return res.status(400).json({ message: 'Selected bowler is not in the bowling team roster' });
+
+      innings.currentBowler = newBowlerPhone;
+      if (!innings.bowling.some((entry) => entry.phone === newBowlerPhone)) {
+        innings.bowling.push(playerReference(player));
+      }
+      innings.increment();
+      await innings.save();
+      const payload = { ball: null, innings, match };
+      if (req.io) req.io.to(`match_${match._id}`).emit('score_changed');
+      return res.json(payload);
+    }
+
+    if (betweenOvers) return res.status(409).json({ message: 'Choose the next bowler before recording a ball' });
+    if (!['normal', 'wide', 'noball', 'bye', 'legbye'].includes(type) || !Number.isInteger(runs) || runs < 0 || runs > 36 ||
+        (isWicket !== undefined && typeof isWicket !== 'boolean') ||
+        (rotatestrike !== undefined && typeof rotatestrike !== 'boolean') ||
+        (isWicket && !['bowled', 'caught', 'lbw', 'runout', 'stumped', 'hitwicket'].includes(wicketType)))
+      return res.status(400).json({ message: 'Invalid delivery details' });
+    if (isWicket && type !== 'normal')
+      return res.status(400).json({ message: 'This scoring interface records wickets on regular deliveries' });
+    const battingTeam = await Team.findById(innings.battingTeam);
+    const maxWickets = Math.min(10, Math.max(1, (battingTeam?.players.length || 11) - 1));
+    const dismissedPhone = isWicket ? dismissedPlayerPhone || innings.currentBatsmen.onStrike : '';
+    let replacement;
+    if (isWicket) {
+      if (![innings.currentBatsmen.onStrike, innings.currentBatsmen.nonStrike].includes(dismissedPhone))
+        return res.status(400).json({ message: 'Dismissed batter must be at the crease' });
+      replacement = battingTeam?.players.find((player) => player.phone === newBatsmanPhone);
+      const inningsWillEnd = innings.totalWickets + 1 >= maxWickets ||
+        innings.totalBalls + 1 >= match.overs * 6 ||
+        (innings.target && innings.totalRuns + runs >= innings.target);
+      if (!inningsWillEnd && (!replacement || innings.batting.some((entry) => entry.phone === newBatsmanPhone)))
+        return res.status(400).json({ message: 'Choose an unused batter from the roster' });
+      if (inningsWillEnd) replacement = undefined;
+    }
 
     const isExtra = ['wide', 'noball'].includes(type);
-    const isLegalBall = !['wide'].includes(type); // noball counts as legal for over? No — noball does NOT count
     const countsBall = type === 'normal' || type === 'bye' || type === 'legbye';
 
     const extraRuns = isExtra ? 1 : 0;
@@ -52,25 +111,27 @@ const recordBall = async (req, res) => {
     else commentaryText = `${runs} run${runs > 1 ? 's' : ''}.`;
 
     // Resolve player refs
-    const resolvePlayer = async (phone) => {
-      if (!phone) return { user: null, phone: '' };
-      const u = await User.findOne({ phone });
-      return { user: u?._id || null, phone };
-    };
+    const resolvePlayer = (phone, entries) => ({
+      user: entries.find((entry) => entry.phone === phone)?.player || null,
+      phone: phone || '',
+    });
 
-    const batsmanRef = await resolvePlayer(innings.currentBatsmen.onStrike);
-    const bowlerRef = await resolvePlayer(innings.currentBowler);
-    const dismissedRef = await resolvePlayer(dismissedPlayerPhone);
-    const fielderRef = await resolvePlayer(fielderPhone);
+    const batsmanRef = resolvePlayer(innings.currentBatsmen.onStrike, innings.batting);
+    const bowlerRef = resolvePlayer(innings.currentBowler, innings.bowling);
+    const dismissedRef = resolvePlayer(dismissedPhone, innings.batting);
+    const fielderRef = typeof fielderPhone === 'string' && fielderPhone
+      ? (await Team.findById(innings.bowlingTeam))?.players.find((entry) => entry.phone === fielderPhone)?.user
+      : null;
 
     // Create ball record
+    const ballSequence = await Ball.countDocuments({ innings: inningsId });
     const ball = await Ball.create({
       match: matchId,
       innings: inningsId,
       inningsNumber: innings.inningsNumber,
       overNumber: innings.totalOvers,
       ballNumber: innings.totalBalls % 6 + 1,
-      ballSequence: innings.totalBalls,
+      ballSequence,
       batsman: batsmanRef.user,
       batsmanPhone: batsmanRef.phone,
       bowler: bowlerRef.user,
@@ -80,10 +141,10 @@ const recordBall = async (req, res) => {
       extraRuns,
       totalRuns,
       isWicket: isWicket || false,
-      wicketType: wicketType || '',
+      wicketType: isWicket ? wicketType : '',
       dismissedPlayer: dismissedRef.user,
       dismissedPlayerPhone: dismissedRef.phone,
-      fielder: fielderRef.user,
+      fielder: fielderRef || null,
       isFour,
       isSix,
       commentary: commentaryText,
@@ -92,7 +153,7 @@ const recordBall = async (req, res) => {
     // ---- Update Innings ----
     innings.totalRuns += totalRuns;
     if (isWicket) innings.totalWickets += 1;
-    if (type === 'wide') innings.extras.wides += 1;
+    if (type === 'wide') innings.extras.wides += totalRuns;
     if (type === 'noball') innings.extras.noBalls += 1;
     if (type === 'bye') innings.extras.byes += (runs || 0);
     if (type === 'legbye') innings.extras.legByes += (runs || 0);
@@ -100,17 +161,24 @@ const recordBall = async (req, res) => {
     // Update batting
     const batIdx = innings.batting.findIndex((b) => b.phone === batsmanRef.phone);
     if (batIdx >= 0 && type !== 'wide') {
-      innings.batting[batIdx].runs += runs || 0;
+      if (type === 'normal' || type === 'noball') innings.batting[batIdx].runs += runs;
       innings.batting[batIdx].balls += countsBall ? 1 : 0;
       if (isFour) innings.batting[batIdx].fours += 1;
       if (isSix) innings.batting[batIdx].sixes += 1;
-      if (isWicket) innings.batting[batIdx].isOut = true;
+    }
+
+    if (isWicket) {
+      const dismissed = innings.batting.find((entry) => entry.phone === dismissedPhone);
+      if (dismissed) {
+        dismissed.isOut = true;
+        dismissed.dismissal = wicketType;
+      }
     }
 
     // Update bowling
     const bowlIdx = innings.bowling.findIndex((b) => b.phone === bowlerRef.phone);
     if (bowlIdx >= 0) {
-      innings.bowling[bowlIdx].runs += totalRuns;
+      if (!['bye', 'legbye'].includes(type)) innings.bowling[bowlIdx].runs += totalRuns;
       if (isWicket && !['runout'].includes(wicketType)) innings.bowling[bowlIdx].wickets += 1;
       if (type === 'wide') innings.bowling[bowlIdx].wides += 1;
       if (type === 'noball') innings.bowling[bowlIdx].noBalls += 1;
@@ -123,65 +191,53 @@ const recordBall = async (req, res) => {
     }
 
     const ballsInOver = innings.totalBalls % 6;
-    if (ballsInOver === 0 && innings.totalBalls > 0) {
+    const overComplete = countsBall && ballsInOver === 0;
+    if (overComplete) {
       innings.totalOvers += 1;
       // Maiden check
       const currentOverBalls = await Ball.find({
         innings: inningsId,
         overNumber: innings.totalOvers - 1,
       });
-      const overRuns = currentOverBalls.reduce((s, b) => s + b.totalRuns, 0);
+      const overRuns = currentOverBalls.reduce((s, b) => s + (['bye', 'legbye'].includes(b.type) ? 0 : b.totalRuns), 0);
       if (overRuns === 0 && bowlIdx >= 0) innings.bowling[bowlIdx].maidens += 1;
-      if (innings.bowling[bowlIdx]) innings.bowling[bowlIdx].overs += 1;
+      if (innings.bowling[bowlIdx]) {
+        innings.bowling[bowlIdx].overs += 1;
+        innings.bowling[bowlIdx].balls = 0;
+      }
     }
 
     // Strike rotation
     const shouldRotate =
       rotatestrike !== undefined
         ? rotatestrike
-        : runs % 2 !== 0 && !isExtra;
+        : runs % 2 !== 0;
     if (shouldRotate && !isWicket) {
       const temp = innings.currentBatsmen.onStrike;
       innings.currentBatsmen.onStrike = innings.currentBatsmen.nonStrike;
       innings.currentBatsmen.nonStrike = temp;
     }
 
-    // Wicket — new batsman comes in
-    if (isWicket && newBatsmanPhone) {
-      innings.currentBatsmen.onStrike = newBatsmanPhone;
-      const exists = innings.batting.find((b) => b.phone === newBatsmanPhone);
-      if (!exists) {
-        const u = await User.findOne({ phone: newBatsmanPhone });
-        innings.batting.push({
-          user: u?._id || null,
-          guestName: u ? '' : newBatsmanPhone,
-          phone: newBatsmanPhone,
-          battingOrder: innings.batting.length + 1,
-        });
-      }
+    if (replacement) {
+      const position = dismissedPhone === innings.currentBatsmen.onStrike ? 'onStrike' : 'nonStrike';
+      innings.currentBatsmen[position] = replacement.phone;
+      innings.batting.push({ ...playerReference(replacement), battingOrder: innings.batting.length + 1 });
     }
 
-    // New over — new bowler
-    if (ballsInOver === 0 && innings.totalBalls > 0 && newBowlerPhone) {
-      innings.currentBowler = newBowlerPhone;
-      const exists = innings.bowling.find((b) => b.phone === newBowlerPhone);
-      if (!exists) {
-        const u = await User.findOne({ phone: newBowlerPhone });
-        innings.bowling.push({ user: u?._id || null, phone: newBowlerPhone });
-      }
-      // rotate strike at end of over
-      const temp = innings.currentBatsmen.onStrike;
-      innings.currentBatsmen.onStrike = innings.currentBatsmen.nonStrike;
-      innings.currentBatsmen.nonStrike = temp;
+    if (overComplete) {
+      const { onStrike, nonStrike } = innings.currentBatsmen;
+      innings.currentBatsmen.onStrike = nonStrike;
+      innings.currentBatsmen.nonStrike = onStrike;
     }
 
     // Check innings end
     const maxOvers = match.overs;
     const inningsOver =
-      innings.totalWickets >= 10 ||
+      innings.totalWickets >= maxWickets ||
       innings.totalOvers >= maxOvers ||
       (innings.inningsNumber === 2 && innings.target && innings.totalRuns >= innings.target);
 
+    let firstInnings;
     if (inningsOver) {
       innings.isCompleted = true;
       if (innings.inningsNumber === 1) {
@@ -190,37 +246,38 @@ const recordBall = async (req, res) => {
       } else {
         match.status = 'completed';
         // Determine result
-        const inn1 = await Innings.findOne({ match: matchId, inningsNumber: 1 });
-        if (innings.totalRuns > inn1.totalRuns) {
-          const wicketsLeft = 10 - innings.totalWickets;
+        firstInnings = await Innings.findOne({ match: match._id, inningsNumber: 1 });
+        if (innings.totalRuns > firstInnings.totalRuns) {
+          const wicketsLeft = maxWickets - innings.totalWickets;
           match.result = {
             winner: innings.battingTeam,
             description: `${(await Team.findById(innings.battingTeam)).name} won by ${wicketsLeft} wicket${wicketsLeft !== 1 ? 's' : ''}`,
           };
-        } else if (inn1.totalRuns > innings.totalRuns) {
-          const run_diff = inn1.totalRuns - innings.totalRuns;
+        } else if (firstInnings.totalRuns > innings.totalRuns) {
+          const run_diff = firstInnings.totalRuns - innings.totalRuns;
           match.result = {
-            winner: inn1.battingTeam,
-            description: `${(await Team.findById(inn1.battingTeam)).name} won by ${run_diff} run${run_diff !== 1 ? 's' : ''}`,
+            winner: firstInnings.battingTeam,
+            description: `${(await Team.findById(firstInnings.battingTeam)).name} won by ${run_diff} run${run_diff !== 1 ? 's' : ''}`,
           };
         } else {
           match.result = { winner: null, description: 'Match tied!' };
         }
-        // Update career stats
-        await updateCareerStats(innings, inn1);
       }
     }
 
+    innings.increment();
     await innings.save();
-    await match.save();
+    if (match.isModified()) await match.save();
+    if (firstInnings) await updateCareerStats(innings, firstInnings);
 
     const payload = { ball, innings, match };
-    if (req.io) req.io.to(`match_${matchId}`).emit('ball_update', payload);
+    if (req.io) req.io.to(`match_${match._id}`).emit('score_changed');
 
     res.json(payload);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: err.message });
+    if (['CastError', 'ValidationError', 'SyntaxError'].includes(err.name))
+      return res.status(400).json({ message: 'Invalid request data' });
+    res.status(500).json({ message: 'Request failed' });
   }
 };
 
@@ -229,42 +286,40 @@ const startSecondInnings = async (req, res) => {
   try {
     const { matchId, striker, nonStriker, bowler } = req.body;
     const match = await Match.findById(matchId);
-    const firstInnings = await Innings.findOne({ match: matchId, inningsNumber: 1 });
-    if (!match || !firstInnings) return res.status(404).json({ message: 'Not found' });
+    if (!match) return res.status(404).json({ message: 'Match not found' });
+    if (!ownsResource(req.user, match.host)) return res.status(403).json({ message: 'Match access denied' });
+    if (match.status !== 'innings_break') return res.status(409).json({ message: 'The first innings must be complete' });
+    const firstInnings = await Innings.findOne({ match: matchId, inningsNumber: 1, isCompleted: true });
+    if (!firstInnings) return res.status(409).json({ message: 'Completed first innings unavailable' });
 
     const target = firstInnings.totalRuns + 1;
-    const battingTeam = match.bowlingFirst; // second innings batting team
-    const bowlingTeam = match.battingFirst;
-    const team = await Team.findById(battingTeam);
+    const battingTeam = firstInnings.bowlingTeam;
+    const bowlingTeam = firstInnings.battingTeam;
+    const openers = await getOpeners(battingTeam, bowlingTeam, striker, nonStriker, bowler);
+    if (!openers) return res.status(400).json({ message: 'Select distinct openers and a bowler from their rosters' });
 
-    const getRef = (phone) => {
-      const p = team.players.find((pl) => pl.phone === phone);
-      return { user: p?.user || null, phone };
-    };
-
-    const innings = await Innings.create({
-      match: matchId,
+    const innings = await Innings.findOne({ match: match._id, inningsNumber: 2 }) || await Innings.create({
+      match: match._id,
       inningsNumber: 2,
       battingTeam,
       bowlingTeam,
       target,
       currentBatsmen: { onStrike: striker, nonStrike: nonStriker },
       currentBowler: bowler,
-      batting: [
-        { ...getRef(striker), battingOrder: 1 },
-        { ...getRef(nonStriker), battingOrder: 2 },
-      ],
-      bowling: [{ user: null, phone: bowler }],
+      ...openers,
     });
 
     match.status = 'live';
+    match.currentInnings = 2;
     await match.save();
 
-    if (req.io) req.io.to(`match_${matchId}`).emit('innings2_started', { innings, target });
+    if (req.io) req.io.to(`match_${match._id}`).emit('score_changed');
 
     res.json({ innings, target });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    if (['CastError', 'ValidationError', 'SyntaxError'].includes(err.name))
+      return res.status(400).json({ message: 'Invalid request data' });
+    res.status(500).json({ message: 'Request failed' });
   }
 };
 
@@ -272,12 +327,15 @@ const startSecondInnings = async (req, res) => {
 const getBallLog = async (req, res) => {
   try {
     const balls = await Ball.find({ innings: req.params.inningsId })
-      .sort({ ballSequence: 1 })
+      .sort({ _id: 1 })
+      .select('-batsmanPhone -bowlerPhone -dismissedPlayerPhone')
       .populate('batsman', 'name')
       .populate('bowler', 'name');
     res.json(balls);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    if (['CastError', 'ValidationError', 'SyntaxError'].includes(err.name))
+      return res.status(400).json({ message: 'Invalid request data' });
+    res.status(500).json({ message: 'Request failed' });
   }
 };
 
@@ -287,7 +345,7 @@ async function updateCareerStats(innings2, innings1) {
     const allInnings = [innings1, innings2];
     for (const inn of allInnings) {
       for (const bat of inn.batting) {
-        if (!bat.user) continue;
+        if (!bat.player) continue;
         const update = {
           $inc: {
             'stats.matches': 0,
@@ -301,15 +359,12 @@ async function updateCareerStats(innings2, innings1) {
         if (!bat.isOut) update.$inc['stats.notOuts'] = 1;
         if (bat.runs >= 100) update.$inc['stats.hundreds'] = 1;
         else if (bat.runs >= 50) update.$inc['stats.fifties'] = 1;
-        const u = await User.findById(bat.user);
-        if (u && bat.runs > u.stats.highestScore) {
-          update.$set = { 'stats.highestScore': bat.runs };
-        }
-        await User.findByIdAndUpdate(bat.user, update);
+        update.$max = { 'stats.highestScore': bat.runs };
+        await User.findByIdAndUpdate(bat.player, update);
       }
       for (const bowl of inn.bowling) {
-        if (!bowl.user) continue;
-        await User.findByIdAndUpdate(bowl.user, {
+        if (!bowl.player) continue;
+        await User.findByIdAndUpdate(bowl.player, {
           $inc: {
             'stats.wickets': bowl.wickets,
             'stats.runsConceded': bowl.runs,
@@ -320,15 +375,11 @@ async function updateCareerStats(innings2, innings1) {
       }
     }
     // increment matches for all unique players
-    const phones = new Set([
-      ...innings1.batting.map((b) => b.phone),
-      ...innings2.batting.map((b) => b.phone),
-    ]);
-    for (const phone of phones) {
-      await User.findOneAndUpdate({ phone }, { $inc: { 'stats.matches': 1 } });
-    }
+    const playerIds = [...new Set(allInnings.flatMap((inn) =>
+      [...inn.batting, ...inn.bowling].filter((entry) => entry.player).map((entry) => String(entry.player))))];
+    await User.updateMany({ _id: { $in: playerIds } }, { $inc: { 'stats.matches': 1 } });
   } catch (e) {
-    console.error('Career stats update failed:', e.message);
+    console.error('Career stats update failed:', e.name);
   }
 }
 

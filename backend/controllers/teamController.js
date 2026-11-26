@@ -1,3 +1,4 @@
+const { ownsResource } = require('../middleware/authMiddleware');
 const Team = require('../models/Team');
 const User = require('../models/User');
 
@@ -8,12 +9,16 @@ const createTeam = async (req, res) => {
     const players = typeof req.body.players === 'string'
       ? JSON.parse(req.body.players)
       : req.body.players;    // players = [{phone, jerseyNumber, isCaptain, isWicketKeeper, guestName, guestDob}]
+    if (players && (!Array.isArray(players) || players.length > 30 ||
+      players.some((p) => typeof p?.phone !== 'string' || !p.phone.trim()) ||
+      new Set(players.map((p) => p.phone.trim())).size !== players.length))
+      return res.status(400).json({ message: 'Invalid or duplicate roster entries' });
     const enrichedPlayers = await Promise.all(
       (players || []).map(async (p) => {
-        const user = await User.findOne({ phone: p.phone });
+        const user = await User.findOne({ phone: p.phone.trim() });
         return {
           user: user?._id || null,
-          phone: p.phone,
+          phone: p.phone.trim(),
           guestName: user ? '' : p.guestName || '',
           guestDob: user ? null : p.guestDob || null,
           guestPhoto: p.guestPhoto || '',
@@ -34,7 +39,9 @@ const createTeam = async (req, res) => {
 
     res.status(201).json(team);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    if (['CastError', 'ValidationError', 'SyntaxError'].includes(err.name))
+      return res.status(400).json({ message: 'Invalid request data' });
+    res.status(500).json({ message: 'Request failed' });
   }
 };
 
@@ -44,7 +51,9 @@ const getMyTeams = async (req, res) => {
       .populate('players.user', 'name profilePhoto stats');
     res.json(teams);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    if (['CastError', 'ValidationError', 'SyntaxError'].includes(err.name))
+      return res.status(400).json({ message: 'Invalid request data' });
+    res.status(500).json({ message: 'Request failed' });
   }
 };
 
@@ -53,9 +62,12 @@ const getTeam = async (req, res) => {
     const team = await Team.findById(req.params.id)
       .populate('players.user', 'name profilePhoto phone stats');
     if (!team) return res.status(404).json({ message: 'Team not found' });
+    if (!ownsResource(req.user, team.owner)) return res.status(403).json({ message: 'Team access denied' });
     res.json(team);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    if (['CastError', 'ValidationError', 'SyntaxError'].includes(err.name))
+      return res.status(400).json({ message: 'Invalid request data' });
+    res.status(500).json({ message: 'Request failed' });
   }
 };
 

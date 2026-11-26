@@ -7,8 +7,8 @@ const userSchema = new mongoose.Schema(
     phone: { type: String, required: true, unique: true, trim: true },
     dob: { type: Date },
     profilePhoto: { type: String, default: '' },
-    password: { type: String, required: true },
-    role: { type: String, enum: ['player', 'host', 'admin'], default: 'player' },
+    password: { type: String, required: true, select: false },
+    role: { type: String, enum: ['player', 'tester', 'host', 'admin'], default: 'player' },
 
     // Career Stats — auto updated after every match
     stats: {
@@ -39,10 +39,9 @@ const userSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
+userSchema.pre('save', async function () {
+  if (!this.isModified('password')) return;
   this.password = await bcrypt.hash(this.password, 12);
-  next();
 });
 
 userSchema.methods.matchPassword = async function (entered) {

@@ -1,3 +1,4 @@
+const { randomBytes } = require('node:crypto');
 const mongoose = require('mongoose');
 
 const matchSchema = new mongoose.Schema(
@@ -47,7 +48,7 @@ const matchSchema = new mongoose.Schema(
 // Auto-generate shareCode
 matchSchema.pre('save', function (next) {
   if (!this.shareCode) {
-    this.shareCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+    this.shareCode = randomBytes(9).toString('hex').toUpperCase();
   }
   next();
 });

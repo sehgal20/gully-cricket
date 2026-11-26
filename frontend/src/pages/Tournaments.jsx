@@ -7,6 +7,7 @@ export default function Tournaments() {
   const [tournaments, setTournaments] = useState([])
   const [loading, setLoading] = useState(true)
   const { user } = useAuth()
+  const canHost = ['tester', 'host', 'admin'].includes(user?.role)
 
   useEffect(() => {
     axios.get('/api/tournaments').then(r => setTournaments(r.data)).catch(() => {}).finally(() => setLoading(false))
@@ -21,7 +22,7 @@ export default function Tournaments() {
           <h1 style={{ fontSize: 40, marginBottom: 4 }}>LEAGUES</h1>
           <p style={{ color: 'var(--text2)', fontSize: 14 }}>Local tournaments & brackets</p>
         </div>
-        {user && (
+        {canHost && (
           <Link to="/tournaments/create" className="btn btn-primary btn-sm">➕ NEW LEAGUE</Link>
         )}
       </div>
@@ -60,7 +61,7 @@ export default function Tournaments() {
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto auto', gap: 0, fontSize: 11, fontWeight: 700, color: 'var(--text3)', marginBottom: 6, letterSpacing: '0.06em' }}>
                       <span>TEAM</span><span>W</span><span>L</span><span>PTS</span>
                     </div>
-                    {t.pointsTable.slice(0, 4).sort((a, b) => b.points - a.points).map((row, i) => (
+                    {[...t.pointsTable].sort((a, b) => b.points - a.points).slice(0, 4).map((row, i) => (
                       <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto auto', gap: 0, fontSize: 13, padding: '4px 0', borderTop: '1px solid var(--border)' }}>
                         <span style={{ fontWeight: 600 }}>{row.team?.name || 'Team'}</span>
                         <span style={{ paddingLeft: 12, color: 'var(--green-light)' }}>{row.won}</span>

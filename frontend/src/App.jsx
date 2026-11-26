@@ -21,7 +21,8 @@ const PrivateRoute = ({ children }) => {
 }
 
 function AppRoutes() {
-  const { user } = useAuth()
+  const { user, loading } = useAuth()
+  if (loading) return <p className="page">Loading...</p>
   return (
     <>
       <Navbar />

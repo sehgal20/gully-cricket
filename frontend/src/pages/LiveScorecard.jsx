@@ -1,9 +1,9 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import axios from 'axios'
 import io from 'socket.io-client'
 
-const SOCKET_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+const SOCKET_URL = import.meta.env.VITE_API_URL || window.location.origin
 
 export default function LiveScorecard() {
   const { shareCode } = useParams()
@@ -11,30 +11,39 @@ export default function LiveScorecard() {
   const [innings, setInnings] = useState([])
   const [tab, setTab] = useState('score') // 'score' | 'batting' | 'bowling'
   const [notFound, setNotFound] = useState(false)
-  const socketRef = useRef(null)
 
   useEffect(() => {
-    fetchData()
-    socketRef.current = io(SOCKET_URL)
-    socketRef.current.on('ball_update', ({ innings: updatedInnings, match: updatedMatch }) => {
-      if (updatedMatch) setMatch(updatedMatch)
-      if (updatedInnings) setInnings(prev => {
-        const idx = prev.findIndex(i => i._id === updatedInnings._id)
-        if (idx >= 0) { const copy = [...prev]; copy[idx] = updatedInnings; return copy }
-        return [...prev, updatedInnings]
-      })
-    })
-    return () => socketRef.current?.disconnect()
-  }, [shareCode])
+    const socket = io(SOCKET_URL)
+    const controller = new AbortController()
+    let request = 0
+    const fetchData = async () => {
+      const current = ++request
+      try {
+        const { data } = await axios.get(`/api/matches/live/${encodeURIComponent(shareCode)}`, {
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted || current !== request) return
+        setMatch(data.match)
+        setInnings(data.innings)
+        setNotFound(false)
+      } catch (err) {
+        if (!controller.signal.aborted && current === request && err.response?.status === 404) setNotFound(true)
+      }
+    }
 
-  const fetchData = async () => {
-    try {
-      const { data } = await axios.get(`/api/matches/live/${shareCode}`)
-      setMatch(data.match)
-      setInnings(data.innings)
-      socketRef.current?.emit('join_match', data.match._id)
-    } catch { setNotFound(true) }
-  }
+    setMatch(null)
+    setInnings([])
+    setNotFound(false)
+    socket.on('connect', () => {
+      socket.timeout(5000).emit('join_match', shareCode, () => fetchData())
+    })
+    socket.on('score_changed', fetchData)
+    fetchData()
+    return () => {
+      controller.abort()
+      socket.disconnect()
+    }
+  }, [shareCode])
 
   if (notFound) return (
     <div style={{ minHeight: '100vh', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
@@ -136,9 +145,9 @@ export default function LiveScorecard() {
             {currentInnings.batting.filter(b => !b.isOut).slice(0, 2).map((bat, i) => (
               <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ color: 'var(--gold)', width: 12 }}>{bat.phone === currentInnings.currentBatsmen?.onStrike ? '▶' : ''}</span>
-                  <span style={{ fontWeight: 600 }}>{bat.player?.name || bat.guestName || bat.phone}</span>
-                  {bat.phone === currentInnings.currentBatsmen?.onStrike && <span style={{ fontSize: 11, color: 'var(--text3)' }}>*</span>}
+                  <span style={{ color: 'var(--gold)', width: 12 }}>{bat.isOnStrike ? '▶' : ''}</span>
+                  <span style={{ fontWeight: 600 }}>{bat.player?.name || bat.guestName || 'Batter'}</span>
+                  {bat.isOnStrike && <span style={{ fontSize: 11, color: 'var(--text3)' }}>*</span>}
                 </div>
                 <div style={{ textAlign: 'right' }}>
                   <span style={{ fontFamily: 'Bebas Neue', fontSize: 22 }}>{bat.runs}</span>
@@ -149,14 +158,14 @@ export default function LiveScorecard() {
             ))}
 
             {/* Current bowler */}
-            {currentInnings.currentBowler && (() => {
-              const b = currentInnings.bowling.find(b => b.phone === currentInnings.currentBowler)
+            {(() => {
+              const b = currentInnings.bowling.find(b => b.isCurrentBowler)
               if (!b) return null
               return (
                 <div style={{ marginTop: 16 }}>
                   <p style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text3)', marginBottom: 8 }}>CURRENT BOWLER</p>
                   <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0' }}>
-                    <span style={{ fontWeight: 600 }}>{b.player?.name || b.guestName || b.phone}</span>
+                    <span style={{ fontWeight: 600 }}>{b.player?.name || b.guestName || 'Bowler'}</span>
                     <span style={{ fontFamily: 'Bebas Neue', fontSize: 18, color: 'var(--text2)' }}>
                       {b.overs}.{b.balls} — {b.wickets}/{b.runs}
                     </span>
@@ -180,7 +189,7 @@ export default function LiveScorecard() {
               {inn.batting.map((bat, i) => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto auto auto', gap: 0, padding: '10px 12px', borderTop: '1px solid var(--border)', fontSize: 14 }}>
                   <div>
-                    <span style={{ fontWeight: 600 }}>{bat.player?.name || bat.guestName || bat.phone}</span>
+                    <span style={{ fontWeight: 600 }}>{bat.player?.name || bat.guestName || 'Batter'}</span>
                     {bat.isOut && <div style={{ fontSize: 11, color: 'var(--text3)' }}>{bat.dismissal || 'out'}</div>}
                     {!bat.isOut && <div style={{ fontSize: 11, color: 'var(--green-light)' }}>not out</div>}
                   </div>
@@ -207,7 +216,7 @@ export default function LiveScorecard() {
               </div>
               {inn.bowling.map((bowl, i) => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto auto auto', padding: '10px 12px', borderTop: '1px solid var(--border)', fontSize: 14 }}>
-                  <span style={{ fontWeight: 600 }}>{bowl.player?.name || bowl.guestName || bowl.phone}</span>
+                  <span style={{ fontWeight: 600 }}>{bowl.player?.name || bowl.guestName || 'Bowler'}</span>
                   <span style={{ paddingLeft: 8 }}>{bowl.overs}.{bowl.balls}</span>
                   <span style={{ paddingLeft: 8, color: 'var(--text3)' }}>{bowl.maidens}</span>
                   <span style={{ paddingLeft: 8 }}>{bowl.runs}</span>

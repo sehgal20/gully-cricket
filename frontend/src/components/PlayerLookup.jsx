@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import axios from 'axios'
 
 export default function PlayerLookup({ index, onPlayerSet, initialData }) {
@@ -6,6 +6,7 @@ export default function PlayerLookup({ index, onPlayerSet, initialData }) {
   const [status, setStatus] = useState(null) // null | 'found' | 'new' | 'loading'
   const [player, setPlayer] = useState(initialData || null)
   const [guestName, setGuestName] = useState(initialData?.guestName || '')
+  const request = useRef(null)
   const [guestDob, setGuestDob] = useState(initialData?.guestDob || '')
 
   // Sync parent state on mount so pre-filled players pass validation
@@ -18,11 +19,15 @@ export default function PlayerLookup({ index, onPlayerSet, initialData }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  useEffect(() => () => request.current?.abort(), [])
+
   const lookup = async (val) => {
-    if (val.length < 10) return
+    const controller = new AbortController()
+    request.current = controller
     setStatus('loading')
     try {
-      const res = await axios.get(`/api/players/lookup/${val}`)
+      const res = await axios.get(`/api/players/lookup/${encodeURIComponent(val)}`, { signal: controller.signal })
+      if (controller.signal.aborted) return
       if (res.data.exists) {
         setPlayer(res.data.user)
         setStatus('found')
@@ -32,16 +37,26 @@ export default function PlayerLookup({ index, onPlayerSet, initialData }) {
         setPlayer(null)
         onPlayerSet(index, { phone: val, isRegistered: false, guestName: '', guestDob: '' })
       }
-    } catch {
-      setStatus('new')
-      onPlayerSet(index, { phone: val, isRegistered: false, guestName: '', guestDob: '' })
+    } catch (err) {
+      if (controller.signal.aborted) return
+      if (err.response?.status === 404) {
+        setStatus('new')
+        onPlayerSet(index, { phone: val, isRegistered: false, guestName: '', guestDob: '' })
+      } else {
+        setStatus('error')
+      }
     }
   }
 
   const handlePhone = (e) => {
-    const val = e.target.value
+    const val = e.target.value.replace(/[^0-9]/g, '')
+    request.current?.abort()
     setPhone(val)
+    setPlayer(null)
+    setGuestName('')
+    setGuestDob('')
     setStatus(null)
+    onPlayerSet(index, { phone: '' })
     if (val.length === 10) lookup(val)
   }
 
@@ -63,6 +78,8 @@ export default function PlayerLookup({ index, onPlayerSet, initialData }) {
           style={{ flex: 1 }}
         />
       </div>
+
+      {status === 'error' && <p>Could not look up this player. Try editing the number again.</p>}
 
       {status === 'loading' && <p style={{ fontSize: 13, color: 'var(--text3)' }}>🔍 Looking up player...</p>}
 

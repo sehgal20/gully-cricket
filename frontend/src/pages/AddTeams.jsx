@@ -54,9 +54,11 @@ export default function AddTeams() {
       fd.append('players', JSON.stringify(filledPlayers))
       if (current.logo) fd.append('logo', current.logo)
 
-      await axios.put ? null : null // Using PATCH equivalent
-      // Update existing team
-      await axios.post(`/api/teams`, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+      const { data: savedTeam } = await axios.post(`/api/teams`, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+      await axios.patch(`/api/matches/${matchId}/teams`, {
+        slot: step === 0 ? 'teamA' : 'teamB',
+        teamId: savedTeam._id,
+      })
 
       if (step === 0) {
         // Reset Team B players so they don't carry over Team A's data
@@ -99,44 +101,46 @@ export default function AddTeams() {
         ADD <span style={{ color: 'var(--green-light)' }}>TEAM {step === 0 ? 'A' : 'B'}</span>
       </h1>
 
-      {/* Team details */}
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
-          <label style={{ cursor: 'pointer', flexShrink: 0 }}>
-            <div style={{
-              width: 64, height: 64, borderRadius: 12,
-              background: 'var(--surface2)', border: '2px dashed var(--border)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              overflow: 'hidden', fontSize: 28,
-            }}>
-              {current.logoPreview ? <img src={current.logoPreview} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '🛡️'}
+      <fieldset disabled={loading} style={{ display: 'contents' }}>
+        {/* Team details */}
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
+            <label style={{ cursor: 'pointer', flexShrink: 0 }}>
+              <div style={{
+                width: 64, height: 64, borderRadius: 12,
+                background: 'var(--surface2)', border: '2px dashed var(--border)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                overflow: 'hidden', fontSize: 28,
+              }}>
+                {current.logoPreview ? <img src={current.logoPreview} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '🛡️'}
+              </div>
+              <input type="file" accept="image/*" onChange={handleLogo} style={{ display: 'none' }} />
+            </label>
+            <div style={{ flex: 1 }}>
+              <input
+                placeholder="Team name *"
+                value={current.name}
+                onChange={e => updateTeam('name', e.target.value)}
+                style={{ marginBottom: 8 }}
+              />
+              <input
+                placeholder="Short name (max 5 chars) e.g. RCB"
+                value={current.shortName}
+                maxLength={5}
+                onChange={e => updateTeam('shortName', e.target.value.toUpperCase())}
+              />
             </div>
-            <input type="file" accept="image/*" onChange={handleLogo} style={{ display: 'none' }} />
-          </label>
-          <div style={{ flex: 1 }}>
-            <input
-              placeholder="Team name *"
-              value={current.name}
-              onChange={e => updateTeam('name', e.target.value)}
-              style={{ marginBottom: 8 }}
-            />
-            <input
-              placeholder="Short name (max 5 chars) e.g. RCB"
-              value={current.shortName}
-              maxLength={5}
-              onChange={e => updateTeam('shortName', e.target.value.toUpperCase())}
-            />
           </div>
         </div>
-      </div>
 
-      {/* Players */}
-      <h2 style={{ fontSize: 22, marginBottom: 12 }}>PLAYERS <span style={{ fontSize: 13, color: 'var(--text3)', fontFamily: 'Rajdhani' }}>Enter phone to auto-fetch profile</span></h2>
-      <div key={step} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 24 }}>
-        {current.players.map((_, idx) => (
-          <PlayerLookup key={idx} index={idx} onPlayerSet={setPlayer} initialData={current.players[idx]} />
-        ))}
-      </div>
+        {/* Players */}
+        <h2 style={{ fontSize: 22, marginBottom: 12 }}>PLAYERS <span style={{ fontSize: 13, color: 'var(--text3)', fontFamily: 'Rajdhani' }}>Enter phone to auto-fetch profile</span></h2>
+        <div key={step} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 24 }}>
+          {current.players.map((_, idx) => (
+            <PlayerLookup key={idx} index={idx} onPlayerSet={setPlayer} initialData={current.players[idx]} />
+          ))}
+        </div>
+      </fieldset>
 
       <button className="btn btn-primary" style={{ width: '100%' }} onClick={submitTeam} disabled={loading}>
         {loading ? 'Saving...' : step === 0 ? 'SAVE TEAM A → ADD TEAM B' : 'SAVE TEAM B → GO TO TOSS'}

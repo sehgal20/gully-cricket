@@ -6,11 +6,13 @@ import { useAuth } from '../context/AuthContext'
 export default function Dashboard() {
   const { user } = useAuth()
   const [matches, setMatches] = useState([])
+  const [demoMatch, setDemoMatch] = useState(null)
   const [loading, setLoading] = useState(true)
   const navigate = useNavigate()
 
   useEffect(() => {
     axios.get('/api/matches/my').then(r => setMatches(r.data)).catch(() => {}).finally(() => setLoading(false))
+    axios.get('/api/matches/demo').then(r => setDemoMatch(r.data)).catch(() => {})
   }, [])
 
   const statusColor = { upcoming: 'var(--text3)', toss: 'var(--gold)', live: 'var(--red)', innings_break: 'var(--gold)', completed: 'var(--green-light)', abandoned: 'var(--red)' }
@@ -21,7 +23,9 @@ export default function Dashboard() {
       {/* Welcome */}
       <div style={{ marginBottom: 28 }}>
         <h1 style={{ fontSize: 36 }}>WELCOME, <span style={{ color: 'var(--green-light)' }}>{user?.name?.split(' ')[0].toUpperCase()}</span></h1>
-        <p style={{ color: 'var(--text2)', fontSize: 14 }}>Ready to host today's match?</p>
+        <p style={{ color: 'var(--text2)', fontSize: 14 }}>
+          {user?.role === 'player' ? 'Follow the live action from the stands.' : "Ready to get today's match underway?"}
+        </p>
       </div>
 
       {/* Stats cards */}
@@ -40,15 +44,30 @@ export default function Dashboard() {
         ))}
       </div>
 
+      {demoMatch && (
+        <Link to={`/live/${demoMatch.shareCode}`} className="card" style={{ display: 'block', marginBottom: 24, textDecoration: 'none', border: '1px solid var(--green-light)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--green-light)', fontWeight: 700, letterSpacing: '0.08em', marginBottom: 6 }}>PUBLIC MATCH • {demoMatch.status?.toUpperCase()}</div>
+              <div style={{ color: 'var(--text)', fontWeight: 700 }}>{demoMatch.teamA?.name} vs {demoMatch.teamB?.name}</div>
+              <div style={{ color: 'var(--text3)', fontSize: 12, marginTop: 4 }}>{demoMatch.overs} overs • {demoMatch.venue}</div>
+            </div>
+            <span className="btn btn-outline btn-sm">VIEW MATCH →</span>
+          </div>
+        </Link>
+      )}
+
       {/* Quick actions */}
-      <div style={{ display: 'flex', gap: 10, marginBottom: 28 }}>
-        <Link to="/match/create" className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }}>
-          ➕ HOST MATCH
-        </Link>
-        <Link to="/tournaments/create" className="btn btn-outline" style={{ flex: 1, justifyContent: 'center' }}>
-          🏆 NEW LEAGUE
-        </Link>
-      </div>
+      {['tester', 'host', 'admin'].includes(user?.role) && (
+        <div style={{ display: 'flex', gap: 10, marginBottom: 28 }}>
+          <Link to="/match/create" className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }}>
+            ➕ HOST MATCH
+          </Link>
+          <Link to="/tournaments/create" className="btn btn-outline" style={{ flex: 1, justifyContent: 'center' }}>
+            🏆 NEW LEAGUE
+          </Link>
+        </div>
+      )}
 
       {/* My Matches */}
       <h2 style={{ fontSize: 24, marginBottom: 14 }}>MY MATCHES</h2>
@@ -63,8 +82,8 @@ export default function Dashboard() {
         {matches.map(m => (
           <div key={m._id} className="card" style={{ cursor: 'pointer' }}
             onClick={() => {
-              if (m.status === 'live' || m.status === 'innings_break') navigate(`/match/${m._id}/score`)
-              else if (m.status === 'toss') navigate(`/match/${m._id}/toss`)
+              if (m.status === 'live') navigate(`/match/${m._id}/score`)
+              else if (m.status === 'toss' || m.status === 'innings_break') navigate(`/match/${m._id}/toss`)
               else if (m.status === 'upcoming') navigate(`/match/${m._id}/teams`)
               else navigate(`/live/${m.shareCode}`)
             }}>

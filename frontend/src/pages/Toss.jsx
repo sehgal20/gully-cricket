@@ -9,37 +9,51 @@ export default function Toss() {
   const navigate = useNavigate()
   const [match, setMatch] = useState(null)
   const [tossWinner, setTossWinner] = useState(null)
-  const [choice, setChoice] = useState(null)
   const [step, setStep] = useState('call') // 'call' | 'choose' | 'openers'
-  const [calledBy, setCalledBy] = useState(null)
   const [openers, setOpeners] = useState({ striker: '', nonStriker: '', bowler: '' })
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
     axios.get(`/api/matches/${matchId}`)
-      .then(r => setMatch(r.data.match))
+      .then(({ data }) => {
+        if (['live', 'completed'].includes(data.match.status)) {
+          navigate(`/match/${matchId}/score`, { replace: true })
+          return
+        }
+        setMatch(data.match)
+        if (data.match.status === 'innings_break' || data.match.toss?.choice) {
+          setStep('openers')
+        } else if (data.match.toss?.winner) {
+          setTossWinner(data.match.toss.winner === data.match.teamA?._id ? data.match.teamA : data.match.teamB)
+          setStep('choose')
+        }
+      })
       .catch(err => {
         console.error('getMatch error:', err.response?.data || err.message)
         toast.error('Match not found')
       })
-  }, [matchId])
+  }, [matchId, navigate])
 
-  const handleCoinResult = ({ call, outcome, won }) => {
-    setCalledBy(call)
+  const flipCoin = async (calledBy) => {
+    try {
+      const { data } = await axios.post(`/api/matches/${matchId}/toss`, { calledBy })
+      return data.tossResult
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Toss failed')
+      throw err
+    }
+  }
+
+  const handleCoinResult = ({ won }) => {
     const winner = won ? match.teamA : match.teamB
     setTossWinner(winner)
     setTimeout(() => setStep('choose'), 1500)
   }
 
   const handleChoice = async (c) => {
-    setChoice(c)
     setLoading(true)
     try {
-      await axios.post(`/api/matches/${matchId}/toss`, {
-        calledBy,
-        tossWinnerTeamId: tossWinner._id,
-        choice: c,
-      })
+      await axios.post(`/api/matches/${matchId}/toss`, { choice: c })
       const updated = await axios.get(`/api/matches/${matchId}`)
       setMatch(updated.data.match)
       setStep('openers')
@@ -55,7 +69,11 @@ export default function Toss() {
       return toast.error('Select striker, non-striker and opening bowler')
     setLoading(true)
     try {
-      await axios.post(`/api/matches/${matchId}/start`, openers)
+      if (match.status === 'innings_break') {
+        await axios.post('/api/score/innings2', { matchId, ...openers })
+      } else {
+        await axios.post(`/api/matches/${matchId}/start`, openers)
+      }
       toast.success('Match started! 🏏')
       navigate(`/match/${matchId}/score`)
     } catch (err) {
@@ -68,8 +86,8 @@ export default function Toss() {
   if (!match) return <div className="page" style={{ textAlign: 'center', paddingTop: 80, color: 'var(--text3)' }}>Loading match...</div>
 
   // battingFirst and bowlingFirst are now resolved as full team objects by the backend
-  const battingTeam = match.battingFirst || match.teamA
-  const bowlingTeam = match.bowlingFirst || match.teamB
+  const battingTeam = match.status === 'innings_break' ? match.bowlingFirst : match.battingFirst || match.teamA
+  const bowlingTeam = match.status === 'innings_break' ? match.battingFirst : match.bowlingFirst || match.teamB
   const battingPlayers = battingTeam?.players || []
   const bowlingPlayers = bowlingTeam?.players || []
 
@@ -99,7 +117,7 @@ export default function Toss() {
           <p style={{ textAlign: 'center', color: 'var(--text2)', marginBottom: 8 }}>
             <strong style={{ color: 'var(--gold)' }}>{match.teamA?.name}</strong> calls the toss
           </p>
-          <CoinFlip onResult={handleCoinResult} />
+          <CoinFlip onFlip={flipCoin} onResult={handleCoinResult} />
         </div>
       )}
 
@@ -125,7 +143,7 @@ export default function Toss() {
         <div className="card">
           <div style={{ textAlign: 'center', marginBottom: 20 }}>
             <span className="badge badge-green" style={{ marginBottom: 8 }}>
-              {battingTeam?.name} BATTING FIRST
+              {battingTeam?.name} BATTING
             </span>
           </div>
 
@@ -152,10 +170,10 @@ export default function Toss() {
 
           <button className="btn btn-gold" style={{ width: '100%', marginTop: 16, fontSize: 16 }}
             onClick={startMatch} disabled={loading}>
-            {loading ? 'Starting...' : '🏏 START THE MATCH!'}
+            {loading ? 'Starting...' : match.status === 'innings_break' ? 'START SECOND INNINGS' : '🏏 START THE MATCH!'}
           </button>
         </div>
       )}
     </div>
   )
-} 
+}

@@ -1,13 +1,10 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import toast from 'react-hot-toast'
-import io from 'socket.io-client'
 import Scoreboard from '../components/Scoreboard'
 import ScoreButtons from '../components/ScoreButtons'
 import { QRCodeSVG } from 'qrcode.react'
-
-const SOCKET_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 
 export default function LiveScoring() {
   const { matchId } = useParams()
@@ -22,13 +19,9 @@ export default function LiveScoring() {
   const [wicketData, setWicketData] = useState({ wicketType: 'bowled', newBatsman: '' })
   const [nextBowler, setNextBowler] = useState('')
   const [loading, setLoading] = useState(false)
-  const socketRef = useRef(null)
 
   useEffect(() => {
     fetchMatch()
-    socketRef.current = io(SOCKET_URL)
-    socketRef.current.emit('join_match', matchId)
-    return () => socketRef.current?.disconnect()
   }, [matchId])
 
   const fetchMatch = async () => {
@@ -36,6 +29,7 @@ export default function LiveScoring() {
       const { data } = await axios.get(`/api/matches/${matchId}`)
       setMatch(data.match)
       setAllInnings(data.innings)
+      setShowOverModal(data.needsBowler)
       const current = data.innings.find(i => !i.isCompleted)
       setInnings(current || data.innings[data.innings.length - 1])
     } catch { toast.error('Failed to load match') }
@@ -57,17 +51,19 @@ export default function LiveScoring() {
       const payload = {
         matchId,
         inningsId: innings._id,
+        expectedVersion: innings.__v || 0,
         ...ballData,
         ...extra,
       }
       const { data } = await axios.post('/api/score/ball', payload)
       setLastBall(data.ball)
       setInnings(data.innings)
-      setMatch(data.match)
+      setAllInnings(prev => prev.map(entry => entry._id === data.innings._id ? data.innings : entry))
+      setMatch(prev => ({ ...prev, ...data.match, teamA: prev.teamA, teamB: prev.teamB }))
 
       // Check if over complete
       const newTotalBalls = data.innings.totalBalls
-      const isOverComplete = newTotalBalls > 0 && newTotalBalls % 6 === 0 && !['wide'].includes(ballData.type)
+      const isOverComplete = !ballData._skipBall && newTotalBalls > 0 && newTotalBalls % 6 === 0 && !['wide', 'noball'].includes(ballData.type)
       if (isOverComplete && !data.innings.isCompleted) {
         setShowOverModal(true)
       }
@@ -79,7 +75,9 @@ export default function LiveScoring() {
         toast.success(`Match completed! ${data.match.result?.description}`)
         setTimeout(() => navigate(`/live/${data.match.shareCode}`), 2500)
       }
+      return true
     } catch (err) {
+      if (err.response?.status === 409) await fetchMatch()
       toast.error(err.response?.data?.message || 'Failed to record ball')
     } finally {
       setLoading(false)
@@ -88,14 +86,14 @@ export default function LiveScoring() {
 
   const confirmWicket = async () => {
     const { pendingBall, wicketType, newBatsman } = wicketData
-    await submitBall(pendingBall, { isWicket: true, wicketType, newBatsmanPhone: newBatsman })
+    if (loading || !await submitBall(pendingBall, { isWicket: true, wicketType, newBatsmanPhone: newBatsman })) return
     setShowWicketModal(false)
     setWicketData({ wicketType: 'bowled', newBatsman: '' })
   }
 
   const confirmNewOver = async () => {
     if (!nextBowler) return toast.error('Select next bowler')
-    await submitBall({ type: 'normal', runs: 0, _skipBall: true, newBowlerPhone: nextBowler })
+    if (loading || !await submitBall({ type: 'normal', runs: 0, _skipBall: true, newBowlerPhone: nextBowler })) return
     setShowOverModal(false)
     setNextBowler('')
   }
@@ -159,7 +157,7 @@ export default function LiveScoring() {
       {/* Score Buttons */}
       <div style={{ marginBottom: 16 }}>
         <p style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text3)', marginBottom: 10 }}>TAP TO RECORD BALL</p>
-        <ScoreButtons onBall={handleBall} disabled={loading || innings.isCompleted} />
+        <ScoreButtons onBall={handleBall} disabled={loading || innings.isCompleted || showOverModal} />
       </div>
 
       {/* Wicket Modal */}
@@ -205,6 +203,9 @@ export default function LiveScoring() {
                   <option key={i} value={p.phone}>{p.user?.name || p.guestName || p.phone}</option>
                 ))}
               </select>
+              {bowlers.length === 0 && (
+                <p style={{ color: 'var(--red)', fontSize: 13 }}>No other bowlers are in this team roster. Add another player to continue.</p>
+              )}
             </div>
             <button className="btn btn-gold" style={{ width: '100%' }} onClick={confirmNewOver} disabled={loading || !nextBowler}>
               START NEXT OVER →

@@ -33,7 +33,7 @@ export default function Scoreboard({ match, innings, currentInnings }) {
             </div>
             <div style={{ fontSize: 14, opacity: 0.85 }}>
               {oversDisplay} OV &nbsp;•&nbsp; CRR: {crr}
-              {inn.target && ` • NRR: ${inn.totalRuns - inn.target}`}
+              {inn.target && ` • Need ${Math.max(0, inn.target - inn.totalRuns)}`}
             </div>
           </div>
           <div style={{ textAlign: 'right' }}>

@@ -8,13 +8,25 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const stored = localStorage.getItem('cricket_user')
-    if (stored) {
-      const u = JSON.parse(stored)
-      setUser(u)
-      axios.defaults.headers.common['Authorization'] = `Bearer ${u.token}`
+    const controller = new AbortController()
+    const restore = async () => {
+      try {
+        const stored = JSON.parse(localStorage.getItem('cricket_user') || 'null')
+        if (typeof stored?.token !== 'string') return
+        axios.defaults.headers.common['Authorization'] = `Bearer ${stored.token}`
+        const { data } = await axios.get('/api/auth/me', { signal: controller.signal })
+        if (!controller.signal.aborted) setUser({ ...data, token: stored.token })
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          if (err.response?.status === 401 || err instanceof SyntaxError) localStorage.removeItem('cricket_user')
+          delete axios.defaults.headers.common['Authorization']
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
     }
-    setLoading(false)
+    restore()
+    return () => controller.abort()
   }, [])
 
   const login = (userData) => {
